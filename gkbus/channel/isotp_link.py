@@ -105,6 +105,7 @@ class SoftwareIsoTpLink(IsoTpLink):
 		super().__init__(tx_id, rx_id, params)
 		self.channel = channel
 		self._stack: isotp.TransportLayer | None = None
+		self._last_error: isotp.IsoTpError | None = None
 		self._previous_filters: list[CanFilter] = []
 
 	def open (self) -> None:
@@ -117,6 +118,7 @@ class SoftwareIsoTpLink(IsoTpLink):
 		stack = isotp.TransportLayer(
 			rxfn=self._rx,
 			txfn=self._tx,
+			error_handler=self._on_error,
 			address=self.address(),
 			params={
 				'stmin': self.params.stmin,
@@ -140,18 +142,31 @@ class SoftwareIsoTpLink(IsoTpLink):
 		self.channel.set_filters(self._previous_filters)
 
 	def send (self, data: bytes, timeout: float) -> None:
+		stack = self._open_stack()
+		self._last_error = None
 		try:
-			self._open_stack().send(data, send_timeout=timeout)
+			stack.send(data, send_timeout=timeout)
 		except isotp.BlockingSendTimeout as e:
+			# Cancel queued/partial transmission before the caller can retry.
+			stack.stop_sending()
 			raise TimeoutException(e) from e
 		except isotp.BlockingSendFailure as e:
-			raise ChannelException(e) from e
+			if isinstance(self._last_error, isotp.FlowControlTimeoutError):
+				raise TimeoutException(self._last_error) from e
+			raise ChannelException(self._last_error or e) from e
 
 	def recv (self, timeout: float) -> bytes:
-		data = self._open_stack().recv(block=True, timeout=timeout)
+		stack = self._open_stack()
+		data = stack.recv(block=True, timeout=timeout)
 		if data is None:
-			raise TimeoutException
+			# Discard an incomplete or late reply before another request starts.
+			stack.stop_receiving()
+			stack.clear_rx_queue()
+			raise TimeoutException(self._last_error or 'ISO-TP response timed out')
 		return bytes(data)
+
+	def _on_error (self, error: isotp.IsoTpError) -> None:
+		self._last_error = error
 
 	def _open_stack (self) -> isotp.TransportLayer:
 		if self._stack is None:
