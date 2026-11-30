@@ -117,6 +117,7 @@ class J2534KLineChannel(KLineChannel):
 		Changed on the open channel (the OpenPort 2.0 can). Adapters that refuse it, or don't
 		report the new rate back, get the channel reopened at the new rate
 		'''
+		previous_baudrate = self.baudrate
 		self.baudrate = baudrate
 		library, channel_id = self._library, self._channel_id
 		if library is None or channel_id is None:
@@ -128,6 +129,13 @@ class J2534KLineChannel(KLineChannel):
 		except J2534Error as e:
 			logger.debug('Changing the K-Line baudrate on the fly failed: {}'.format(e))
 		self._reconnect()
+		if library.get_config(self._channel_id, Config.DATA_RATE) != baudrate:
+			self.baudrate = previous_baudrate
+			self._reconnect()
+			raise ChannelNotSupportedException(
+				'K-Line adapter does not support {} baud'.format(baudrate)
+			)
+
 
 	def set_timing (self, timing: KLineTiming) -> None:
 		self.timing = timing
