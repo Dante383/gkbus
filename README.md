@@ -62,7 +62,7 @@ Code written against a channel doesn't care which adapter is behind it.
 |---|---|---|
 | Serial K-Line (KKL / FTDI cable) | K-Line | `/dev/ttyUSB0`, `COM3` |
 | SocketCAN (Linux) | CAN | `can0` |
-| python-can (PCAN, Kvaser, ...) | CAN | `pcan:PCAN_USBBUS1` |
+| python-can (PCAN, Kvaser, CANsub, ...) | CAN | `pcan:PCAN_USBBUS1` |
 | J2534 PassThru (OpenPort 2.0, ...) | K-Line, CAN | `j2534`, `j2534:openport`, `j2534:/path/to/lib.so` |
 
 ### J2534
