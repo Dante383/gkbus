@@ -8,8 +8,6 @@ logger = logging.getLogger(__name__)
 
 #: how long to wait for each frame the ECU sends in response to fast init
 FAST_INIT_DRAIN_TIMEOUT = 0.4
-#: most frames drained after fast init
-FAST_INIT_DRAIN_FRAMES = 3
 
 
 def _debug (msg: str) -> None:
@@ -44,39 +42,37 @@ class Kwp2000OverKLineTransport (TransportABC):
 
 	def read_pdu (self, timeout: float | None = None) -> bytes:
 		timeout = self._timeout(timeout)
-		frame = bytes()
-		data = bytes()
+		frame = self._read(4, timeout)
+		frame += self._read(self._frame_size(frame) - len(frame), timeout)
+		data = self._decode_frame(frame)
+		self._record(PacketDirection.INCOMING, frame)
+		return data
 
-		frame += self._read(4, timeout)
+	def _frame_size (self, header: bytes) -> int:
+		if len(header) < 4 or header[0] < 0x80:
+			raise ChannelException('Invalid K-Line response header')
+		# An empty length field puts the PDU length after the addresses.
+		if header[0] == 0x80:
+			return header[3] + 5
+		return header[0] - 0x80 + 4
 
-		counter = frame[0]
-
-		# more than 127 bytes incoming, counter overflowed. counter is gonna come after IDs
-		if (counter == 0x80):
-			counter = frame[3]+1
-			_debug('More than 127 bytes incoming: {}'.format(counter))
-		else:
-			counter = counter-0x80
-			# frame[3] == python would automatically convert it to int. frame[3:4] == byte slice
-			data += frame[3:4]
-
-		data_and_checksum = self._read(counter, timeout)
-		frame += data_and_checksum
-		data += data_and_checksum[:-1] # last byte is the checksum
+	def _decode_frame (self, frame: bytes) -> bytes:
+		if len(frame) != self._frame_size(frame):
+			raise ChannelException('K-Line response length mismatch')
+		if frame[1:3] != bytes([self.rx_id, self.tx_id]):
+			raise ChannelException('K-Line response address mismatch')
 		if self.calculate_checksum(frame[:-1]) != frame[-1]:
 			raise ChannelException('K-Line response checksum mismatch')
-
-		self._record(PacketDirection.INCOMING, frame)
-
-		return data
+		header_size = 4 if frame[0] == 0x80 else 3
+		return frame[header_size:-1]
 
 	def init (self, init_pdu: bytes | None = None) -> bool:
 		'''
 		Open the channel if not opened already and, if a StartCommunication PDU is provided,
 		wake up the ECU with ISO14230 fast init.
 
-		Responses to the fast init are drained and timeouts are ignored - the first
-		real request will tell whether the ECU is listening.
+		Use the same frame validation as normal reads for the fast-init response.
+		Otherwise drain a response; the first real request confirms the link.
 
 		:param init_pdu: StartCommunication PDU to send as part of the fast init
 		'''
@@ -85,10 +81,20 @@ class Kwp2000OverKLineTransport (TransportABC):
 		if init_pdu is None:
 			return True
 
-		self.channel.fast_init(self.build_payload(init_pdu))
+		response = self.channel.fast_init(self.build_payload(init_pdu))
+		# Serial adapters can prepend break and request echo bytes. Look for a
+		# complete incoming frame, without interpreting its KWP service.
+		for offset in range(len(response)):
+			frame = response[offset:]
+			try:
+				self._decode_frame(frame)
+			except ChannelException:
+				continue
+			self._record(PacketDirection.INCOMING, frame)
+			return True
+
 		try:
-			for _ in range(FAST_INIT_DRAIN_FRAMES):
-				self.read_pdu(timeout=FAST_INIT_DRAIN_TIMEOUT)
+			self.read_pdu(timeout=FAST_INIT_DRAIN_TIMEOUT)
 		except TimeoutException:
 			pass
 

@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 
 #: how long fast init listens for the StartCommunication response
 FAST_INIT_RESPONSE_TIMEOUT = 0.4
+#: finish a fast-init burst after silence; allow the ECU's default 50 ms P2 delay
+FAST_INIT_IDLE_TIMEOUT = 0.06
 #: first byte most adapters leave in the buffer after a fast init that worked
 FAST_INIT_EXPECTED_RESPONSES = (b'\x00', b'\x81', b'\xC1')
 #: timing offsets fast init is retried with, in turn, while the response looks off
@@ -269,7 +271,7 @@ class SerialKLineChannel(KLineChannel):
 		Is this the perfect solution? Probably not, but we're dealing with non-perfect
 		hardware, and we want to support all of it.
 		'''
-		response = self._read(40, FAST_INIT_RESPONSE_TIMEOUT)
+		response = self._read(40, FAST_INIT_RESPONSE_TIMEOUT, idle_timeout=FAST_INIT_IDLE_TIMEOUT)
 
 		logger.debug('K-Line FastInit: response: {!r}, time low: {}, time high: {}'.format(
 			response, ns_to_ms(elapsed_time_low), ns_to_ms(elapsed_time_high)
@@ -326,9 +328,10 @@ class SerialKLineChannel(KLineChannel):
 		if wait > 0:
 			time.sleep(wait)
 
-	def _read (self, size: int, timeout: float) -> bytes:
+	def _read (self, size: int, timeout: float, idle_timeout: float | None = None) -> bytes:
 		'''
-		Up to `size` bytes - fewer if the timeout runs out first
+		Up to `size` bytes. Optional idle timeout ends a burst after bytes stop arriving;
+		ordinary reads retain their full deadline and existing packet-sized reads.
 		'''
 		port = self._port()
 		deadline = time.perf_counter() + timeout
@@ -336,13 +339,17 @@ class SerialKLineChannel(KLineChannel):
 		while True:
 			remaining = max(deadline - time.perf_counter(), 0)
 			wait = min(remaining, READ_SLICE)
+			if idle_timeout is not None and data:
+				wait = min(wait, idle_timeout)
 			if port.timeout != wait:
 				port.timeout = wait
-			chunk = port.read(size - len(data))
+			chunk = port.read(1 if idle_timeout is not None else size - len(data))
 			if chunk:
 				data += chunk
 				self._last_rx = time.perf_counter()
-			if len(data) >= size or remaining <= READ_SLICE:
+			if idle_timeout is not None and data and not chunk:
+				return bytes(data)
+			if len(data) >= size or (remaining <= READ_SLICE and (idle_timeout is None or not chunk)):
 				return bytes(data)
 
 	def _echo_timeout (self, size: int) -> float:

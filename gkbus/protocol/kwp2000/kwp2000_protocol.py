@@ -53,7 +53,7 @@ class Kwp2000Protocol (ProtocolABC):
 		return True # there should be some error checking - but at this stage its hard to determine whether we succeeded
 
 
-	def execute (self, command: Kwp2000Command, retries: int = 0, timeout: float | None = None) -> Kwp2000Response:
+	def execute (self, command: Kwp2000Command, retries: int = 0, timeout: float | None = None, retry_callback=None) -> Kwp2000Response:
 		'''
 		Execute a command and return the response.
 
@@ -61,6 +61,7 @@ class Kwp2000Protocol (ProtocolABC):
 			Negative responses and response-pending waits are not retried
 		:param timeout: seconds to wait for the initial response on each attempt,
 			the transport's timeout if not provided
+		:param retry_callback: called before each retry with its number and the retry limit
 		'''
 		if retries < 0:
 			raise ValueError('Retries must be nonnegative')
@@ -82,6 +83,8 @@ class Kwp2000Protocol (ProtocolABC):
 					if attempt == retries:
 						raise
 					logger.info('Retrying command 0x%02X (%s/%s)', frame.service_identifier, attempt + 1, retries)
+					if retry_callback is not None:
+						retry_callback(attempt + 1, retries)
 					if isinstance(channel, KLineChannel):
 						# Let a late reply finish before clearing the input and sending again.
 						time.sleep(max(0.060, channel.get_timing().p3_min / 1000))
