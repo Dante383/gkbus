@@ -136,24 +136,12 @@ class GsUsbBackend(PythonCanBackend):
 
 	def discover (self) -> list[DiscoveredChannel]:
 		from can.interfaces.gs_usb import GsUsb
-		from usb.util import dispose_resources
 
 		_initialize_libusb()
-		channels = []
-		for index, adapter in enumerate(GsUsb.scan()):
-			try:
-				manufacturer = adapter.gs_usb.manufacturer or 'Unknown'
-				serial_number = adapter.gs_usb.serial_number or None
-			finally:
-				# This prevents "usb.core.USBError: [Errno 13] Access denied
-				# (insufficient permissions)"
-				dispose_resources(adapter.gs_usb)
-			channels.append(DiscoveredChannel(
-				channel=str(index),
-				manufacturer=manufacturer,
-				serial_number=serial_number,
-			))
-		return channels
+		# USB string descriptors require opening the device. Scan only its cached
+		# descriptors, retaining the same index order used when the bus opens.
+		return [DiscoveredChannel(channel=str(index), manufacturer='GS-USB')
+			for index, _ in enumerate(GsUsb.scan())]
 
 BACKENDS: dict[str, PythonCanBackend] = {
 	backend.interface: backend for backend in [

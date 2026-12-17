@@ -31,19 +31,26 @@ class Kwp2000OverKLineTransport (TransportABC):
 		:param timeout: seconds to wait for a response
 		'''
 		super().__init__(channel, tx_id, rx_id, timeout)
+		self._link = None
 
 	def send_pdu (self, pdu: bytes) -> int:
 		data = self.build_payload(pdu)
 
-		self._write(data)
+		if self._link is not None:
+			self._link.send(pdu, self.timeout)
+		else:
+			self._write(data)
 		self._record(PacketDirection.OUTGOING, data)
 
 		return len(pdu)
 
 	def read_pdu (self, timeout: float | None = None) -> bytes:
 		timeout = self._timeout(timeout)
-		frame = self._read(4, timeout)
-		frame += self._read(self._frame_size(frame) - len(frame), timeout)
+		if self._link is not None:
+			frame = self._link.recv(timeout)
+		else:
+			frame = self._read(4, timeout)
+			frame += self._read(self._frame_size(frame) - len(frame), timeout)
 		data = self._decode_frame(frame)
 		self._record(PacketDirection.INCOMING, frame)
 		return data
@@ -81,6 +88,9 @@ class Kwp2000OverKLineTransport (TransportABC):
 		if init_pdu is None:
 			return True
 
+		if self._link is not None:
+			self._link.fast_init(init_pdu)
+			return True
 		response = self.channel.fast_init(self.build_payload(init_pdu))
 		# Serial adapters can prepend break and request echo bytes. Look for a
 		# complete incoming frame, without interpreting its KWP service.
@@ -99,6 +109,18 @@ class Kwp2000OverKLineTransport (TransportABC):
 			pass
 
 		return True
+
+	def _open_link (self) -> None:
+		factory = getattr(self.channel, 'kwp2000', None)
+		link = factory(self.tx_id, self.rx_id) if factory is not None else None
+		if link is not None:
+			link.open()
+			self._link = link
+
+	def _close_link (self) -> None:
+		if self._link is not None:
+			link, self._link = self._link, None
+			link.close()
 
 	def calculate_checksum (self, payload: bytes) -> int:
 		return sum(payload) & 0xFF

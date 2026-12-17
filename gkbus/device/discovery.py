@@ -5,7 +5,9 @@ from ..exceptions import DeviceException
 from .device_abc import Bus, DeviceABC
 from .j2534 import J2534Device
 from .python_can import PythonCanDevice
-from .serial import SerialKLineDevice
+from .serial import RossTechDevice, SerialKLineDevice, VagKCanDevice
+from .obdlink import ObdLinkDevice
+from .elm327 import Elm327Device
 from .socketcan import SocketCanDevice
 
 logger = logging.getLogger(__name__)
@@ -13,8 +15,25 @@ logger = logging.getLogger(__name__)
 #: every known device type, in the order discover() lists them. J2534 goes last: a J2534
 #: driver doesn't mean its adapter is plugged in, and on Windows that can't be told
 DEVICE_TYPES: list[type[DeviceABC]] = [
-	PythonCanDevice, SocketCanDevice, SerialKLineDevice, J2534Device,
+	PythonCanDevice, SocketCanDevice, VagKCanDevice, RossTechDevice, ObdLinkDevice, Elm327Device, SerialKLineDevice, J2534Device,
 ]
+
+def _identify_serial_device (device: DeviceABC) -> DeviceABC:
+	'''Use explicit cached product names; generic USB bridge names are ambiguous.'''
+	if type(device) is not SerialKLineDevice:
+		return device
+	products = {
+		'obdlink sx': ObdLinkDevice,
+		'elm327': Elm327Device,
+		'vag k+can': VagKCanDevice,
+		'vag k+can commander': VagKCanDevice,
+	}
+	adapter = products.get((device.product or '').strip().casefold())
+	if adapter is None:
+		return device
+	return adapter(device.port, device.manufacturer, device.serial_number,
+		hardware_id=device.hardware_id, product=device.product)
+
 
 def discover (buses: Iterable[Bus] | None = None) -> list[DeviceABC]:
 	'''
@@ -29,11 +48,15 @@ def discover (buses: Iterable[Bus] | None = None) -> list[DeviceABC]:
 	devices: list[DeviceABC] = []
 
 	for device_type in DEVICE_TYPES:
-		if not device_type.buses & wanted:
+		# A serial product name can identify an adapter that also supports CAN.
+		if not device_type.buses & wanted and device_type is not SerialKLineDevice:
 			continue
 		try:
 			# a device can support fewer buses than its type, e.g. a CAN only J2534 adapter
-			devices.extend(x for x in device_type.discover() if x.buses & wanted)
+			for device in device_type.discover():
+				device = _identify_serial_device(device)
+				if device.buses & wanted:
+					devices.append(device)
 		except Exception as e:
 			logger.warning('Discovering {} devices failed: {}'.format(device_type.__name__, e))
 

@@ -10,6 +10,7 @@ from ..device_abc import Bus, DeviceABC
 from ..j2534.registry import ADAPTER_USB_IDS
 from ..obd_pin import ObdPin
 from ..python_can.backends import SLCAN_USB_IDS
+from ..usb import windows_parent_product
 from .serial_kline_channel import SerialKLineChannel
 
 logger = logging.getLogger(__name__)
@@ -31,14 +32,20 @@ class SerialKLineDevice(DeviceABC):
 		port: str,
 		manufacturer: str | None = None,
 		serial_number: str | None = None,
+		hardware_id: str | None = None,
+		product: str | None = None,
 	) -> None:
 		'''
 		:param port: serial port, for example /dev/ttyUSB0 or COM3. pyserial URLs work too
+		:param hardware_id: cached OS port identity, used to label Bluetooth ports
+		:param product: product name from cached USB metadata
 		'''
 		super().__init__()
 		self.port = port
 		self.manufacturer = manufacturer
 		self.serial_number = serial_number
+		self.hardware_id = hardware_id or ''
+		self.product = product
 
 	def kline (
 		self,
@@ -69,8 +76,15 @@ class SerialKLineDevice(DeviceABC):
 			))
 		return channel
 
+	@property
+	def is_bluetooth (self) -> bool:
+		'''Identify Bluetooth from cached port metadata, without opening it.'''
+		return self.port.startswith('/dev/rfcomm') or self.hardware_id.upper().startswith('BTHENUM\\')
+
 	def description (self) -> str:
-		details = ' '.join([x for x in [self.manufacturer, self.serial_number] if x])
+		manufacturer = 'Bluetooth' if self.is_bluetooth else self.manufacturer
+		product = self.product if self.product != manufacturer else None
+		details = ' '.join([x for x in [manufacturer, product, self.serial_number] if x])
 		return '{} - {}'.format(self.port, details) if details else self.port
 
 	@classmethod
@@ -80,15 +94,19 @@ class SerialKLineDevice(DeviceABC):
 		USB COM ports on Windows), then the rest (e.g. ttyS).
 		Skipped: CAN adapters that show up as a serial port (slcan), J2534 adapters (the Tactrix
 		OpenPort is a USB CDC ACM device, J2534Device drives it), other USB CDC ACM devices
-		(ttyACM - Arduinos, modems) and ports without a UART behind them. Pass one of these ports
+		(ttyACM - Arduinos, modems), built-in Windows COM ports, incoming Bluetooth
+		listeners and ports without a UART behind them. Pass one of these ports
 		explicitly to use it anyway
 		'''
 		return [
-			cls(port.device, manufacturer=port.manufacturer, serial_number=port.serial_number)
+			cls(port.device, manufacturer=port.manufacturer, serial_number=port.serial_number,
+				hardware_id=port.hwid, product=cls._port_product(port))
 			for port in sorted(sorted(serial.tools.list_ports.comports()), key=cls._port_priority)
 			if (port.vid, port.pid) not in SLCAN_USB_IDS
 			and (port.vid, port.pid) not in ADAPTER_USB_IDS
 			and not port.name.startswith('ttyACM')
+			and not port.hwid.upper().startswith(('ACPI\\PNP0500\\', 'ACPI\\PNP0501\\'))
+			and not cls._is_bluetooth_listener(port)
 			and not cls._is_phantom(port)
 		]
 
@@ -98,6 +116,26 @@ class SerialKLineDevice(DeviceABC):
 		Anything can be a serial port, so this always succeeds - it's asked last
 		'''
 		return cls(port)
+
+	@staticmethod
+	def _port_product (port: ListPortInfo) -> str | None:
+		if port.product:
+			return port.product
+		if os.name == 'nt' and port.vid == 0x0403 and port.pid is not None and port.serial_number:
+			# FTDI's COM child hides the product string held by its USB parent.
+			instance = 'FTDIBUS\\VID_{:04X}+PID_{:04X}+{}\\0000'.format(
+				port.vid, port.pid, port.serial_number)
+			try:
+				return windows_parent_product(instance)
+			except OSError:
+				pass
+		return None
+
+	@staticmethod
+	def _is_bluetooth_listener (port: ListPortInfo) -> bool:
+		'''Windows incoming RFCOMM ports have no remote Bluetooth device address.'''
+		hardware_id = port.hwid.upper()
+		return hardware_id.startswith('BTHENUM\\') and '&000000000000_' in hardware_id
 
 	@staticmethod
 	def _port_priority (port: ListPortInfo) -> int:

@@ -18,6 +18,7 @@ import serial.tools.list_ports
 
 from ..device_abc import Bus
 from ..obd_pin import ObdPin
+from ..usb import windows_usb_devices
 from .library import library_machine, python_machine
 
 logger = logging.getLogger(__name__)
@@ -239,31 +240,7 @@ def usb_ids () -> list[tuple[int, int]]:
 
 def _windows_usb_ids () -> list[tuple[int, int]]:
 	'''Query present USB devnodes without loading a driver or opening an adapter.'''
-	from ctypes import wintypes
-
-	manager = ctypes.WinDLL('cfgmgr32')
-	size = manager.CM_Get_Device_ID_List_SizeW
-	size.argtypes = [ctypes.POINTER(wintypes.ULONG), wintypes.LPCWSTR, wintypes.ULONG]
-	size.restype = wintypes.ULONG
-	get_ids = manager.CM_Get_Device_ID_ListW
-	get_ids.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.ULONG, wintypes.ULONG]
-	get_ids.restype = wintypes.ULONG
-	# CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT
-	flags = 0x00000001 | 0x00000100
-	for _ in range(3):
-		length = wintypes.ULONG()
-		status = size(ctypes.byref(length), 'USB', flags)
-		if status:
-			raise OSError('CM_Get_Device_ID_List_SizeW failed: 0x{:X}'.format(status))
-		buffer = ctypes.create_unicode_buffer(max(1, length.value))
-		status = get_ids('USB', buffer, len(buffer), flags)
-		if status == 0:
-			return [(int(vid, 16), int(pid, 16)) for vid, pid in re.findall(
-				r'USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})', buffer[:], re.IGNORECASE,
-			)]
-		if status != 0x1A:  # CR_BUFFER_SMALL: device list changed; query its size again.
-			break
-	raise OSError('CM_Get_Device_ID_ListW failed: 0x{:X}'.format(status))
+	return [(vid, pid) for vid, pid, _ in windows_usb_devices()]
 
 def _from_env () -> list[J2534LibraryInfo]:
 	paths = [x for x in os.environ.get(LIBRARY_ENV, '').split(os.pathsep) if x]

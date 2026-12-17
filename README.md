@@ -61,9 +61,38 @@ Code written against a channel doesn't care which adapter is behind it.
 | Device | Buses | Port string |
 |---|---|---|
 | Serial K-Line (KKL / FTDI cable) | K-Line | `/dev/ttyUSB0`, `COM3` |
+| [Legacy Ross-Tech HEX-USB](docs/ross-tech.md) (Windows, pass-through mode) | K-Line | `rosstech:RT000001` |
+| [ELM327](docs/elm327.md) (native KWP and ISO-TP) | K-Line, CAN | `elm327:COM12`, `elm327:/dev/ttyUSB0` |
+| [OBDLink SX](docs/obdlink.md) (STN command interface) | K-Line, CAN, native CAN ISO-TP | `obdlink:COM7` |
+| [VAG K+CAN Commander](docs/vag-kcan.md) | K-Line, CAN | `vagcom:COM6`, `vagcom:/dev/ttyUSB0` |
 | SocketCAN (Linux) | CAN | `can0` |
 | python-can (PCAN, Kvaser, CANsub, ...) | CAN | `pcan:PCAN_USBBUS1` |
 | J2534 PassThru (OpenPort 2.0, ...) | K-Line, CAN | `j2534`, `j2534:openport`, `j2534:/path/to/lib.so` |
+
+### Maximum observed read throughput
+
+These are recorded GKFlasher read results rounded to the nearest 100 B/s.
+K-Line and CAN bus columns use KWP2000. The MTOS column shows the bus used
+by the RAM loader. All values are payload throughput in B/s.
+
+| Adapter | K-Line (B/s) | CAN bus (B/s) | MTOS (B/s) |
+|---|---:|---:|---|
+| FTDI K-Line cable | 9,200 | — | 45,100 (K-Line) |
+| Ross-Tech HEX-USB | 8,100 | — | — |
+| VAG K+CAN Commander | 7,300 | 3,500 | — |
+| OBDLink SX | 6,500 | 5,400 | 7,800 (K-Line); 15,100 (CAN) |
+| OpenPort 2.0 | 4,800 | 12,500 | 7,900 (K-Line); 13,600 (CAN) |
+| PCAN | — | 12,500 | 20,500 (CAN) |
+| Vector | — | 12,700 | 16,000 (CAN) |
+| GS-USB | — | 12,600 | - |
+| SLCAN | — | 8,400 | 12,600 (CAN) |
+| ELM327 (CH340 / FORScan) | 900 | 9,300 | — |
+| ELM327 (PL2303) | 600 | — | — |
+| ELM327 (Bluetooth) | 700 | 1,000 | — |
+
+Use these results as a guide, not as guaranteed adapter limits. Measurements
+use different ECU firmware and data. Compression is enabled where available;
+its benefit depends on the data. Transfer times exclude connection setup.
 
 ### J2534
 
@@ -101,23 +130,18 @@ for an OpenPort:
 
 ### Serial K-Line
 
-- The serial channel honors P3_MIN (the pause before each request) from `KLineTiming` and
-  sends request bytes back to back. The 60 ms default is safe for the SIMK43 in the default
-  session; after negotiating shorter timing with `AccessTimingParameters`, call
-  `channel.set_timing(KLineTiming(p3_min=...))` to speed bulk reads up. Keep a margin floor:
-  the SIMK43 advertises p3min=0 but drops requests that arrive too soon after its response
-  (measured on the bench: 7 ms fails, 10 ms works), so ~20 ms gives ~2x headroom. At 125000
-  baud a ~20 ms floor cuts a full 254-byte read from ~140 ms to ~50 ms (~10 ms reaches ~40 ms
-  but with little margin) on an FTDI cable
+- The serial channel uses `KLineTiming` for the pause before each request
+  (`P3_MIN`) and the gap between request bytes (`P4_MIN`). After negotiating
+  ECU timing with `AccessTimingParameters`, call `channel.set_timing()` to
+  apply it to the channel. Keep a suitable margin if the ECU advertises zero.
 - Negotiated timing only lasts until the next `StartDiagnosticSession`: the ECU drops back to
   its defaults then (the SIMK43 ignores requests sent sooner than ~55 ms after its response
   again, even if the new session is the same). `Kwp2000Protocol` follows it and resets the
   channel to the timing it was created with (`KLineChannel.reset_timing()`) before sending
   one, on serial and J2534 alike. Renegotiate and call `set_timing()` again to stay fast
-- FTDI adapters buffer for 16 ms by default (the latency timer). gkbus drops it to 1 ms while
-  the port is open - no privileges needed on Linux, and it's restored on close. On Windows,
-  lower it by hand in Device Manager - the adapter's COM port - Advanced - Latency Timer, or
-  it caps throughput
+- A lower FTDI latency timer can improve throughput. Linux serial connections
+  request low latency while open. On Windows, GKFlasher can offer to save 1 ms;
+  this can require administrator approval. You can also set it in Device Manager.
 
 ### OBD pins
 
