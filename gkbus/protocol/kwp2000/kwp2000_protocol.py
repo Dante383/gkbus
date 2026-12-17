@@ -4,7 +4,7 @@ import time
 from dataclasses import dataclass
 
 from ...channel import KLineChannel
-from ...exceptions import TimeoutException
+from ...exceptions import ChannelException
 from ..protocol_abc import ProtocolABC, ProtocolException
 from .commands import AccessTimingParameters, StartDiagnosticSession
 from .enums import TimingParameterIdentifier
@@ -36,18 +36,25 @@ class Kwp2000RequestFrame:
 		return self.service_identifier.to_bytes(1, 'big') + self.data
 
 class Kwp2000Protocol (ProtocolABC):
+	def __init__ (self, transport) -> None:
+		super().__init__(transport)
+		self._execute_lock = threading.Lock()
+		self._keepalive_event = threading.Event()
+		self._keepalive_thread = None
+		self.keepalive_command = None
+		self.keepalive_delay = 1.5
+		self._last_execution_time = 0
+
 	def init (self, init_command: Kwp2000Command, keepalive_command: Kwp2000Command | None = None, keepalive_delay: float = 1.5) -> bool:
+		# Reinitializing must stop the previous tester-present thread first.
+		self._stop_keepalive()
 		init_frame = Kwp2000RequestFrame(init_command.get_service_identifier(), init_command.get_data())
 		self.transport.init(init_frame.to_pdu())
 
-		self._execute_lock = threading.Lock()
-
+		self.keepalive_command = keepalive_command
+		self.keepalive_delay = keepalive_delay
+		self._last_execution_time = time.time()
 		if keepalive_command:
-			self.keepalive_command = keepalive_command
-			self.keepalive_delay = keepalive_delay
-			self._keepalive_thread = None
-			self._last_execution_time = time.time()
-			self._keepalive_event = threading.Event()
 			self._start_keepalive()
 
 		return True # there should be some error checking - but at this stage its hard to determine whether we succeeded
@@ -57,7 +64,7 @@ class Kwp2000Protocol (ProtocolABC):
 		'''
 		Execute a command and return the response.
 
-		:param retries: additional attempts after a timeout, only for commands safe to repeat.
+		:param retries: additional attempts after a channel error, only for commands safe to repeat.
 			Negative responses and response-pending waits are not retried
 		:param timeout: seconds to wait for the initial response on each attempt,
 			the transport's timeout if not provided
@@ -79,7 +86,7 @@ class Kwp2000Protocol (ProtocolABC):
 					else:
 						response_pdu = self.transport.send_read_pdu(data=frame.to_pdu())
 					break
-				except TimeoutException:
+				except ChannelException:
 					if attempt == retries:
 						raise
 					logger.info('Retrying command 0x%02X (%s/%s)', frame.service_identifier, attempt + 1, retries)
@@ -154,25 +161,25 @@ class Kwp2000Protocol (ProtocolABC):
 				if elapsed_time >= self.keepalive_delay:
 					try:
 						self.execute(self.keepalive_command)
-					except (TimeoutException, Kwp2000NegativeResponseException, AttributeError) as e:
+					except (ChannelException, Kwp2000NegativeResponseException):
 						break
 		except KeyboardInterrupt:
 			pass
-		del self._keepalive_thread
-
 	def _start_keepalive (self) -> None:
 		'''
 		Start the keep-alive thread
 		'''
+		if self.keepalive_command is None or (self._keepalive_thread is not None and self._keepalive_thread.is_alive()):
+			return
 		self._keepalive_event.clear()
 		self._keepalive_thread = threading.Thread(target=self._keepalive)
 		self._keepalive_thread.start()
 
 	def _stop_keepalive (self) -> None:
-		if hasattr(self, '_keepalive_event'):
-			self._keepalive_event.set()
-		if hasattr(self, '_keepalive_thread'):
+		self._keepalive_event.set()
+		if self._keepalive_thread is not None:
 			self._keepalive_thread.join()
+			self._keepalive_thread = None
 
 	def close (self) -> None:
 		self._stop_keepalive()

@@ -45,6 +45,17 @@ class J2534KLineChannel(KLineChannel):
 	and the channel hands them out as the byte stream K-Line channels are. It keeps to the bus
 	timing (P3_MIN, P4_MIN) itself, so writes don't sleep. Checksums are left to the transport
 	'''
+	# Message-level buffering is faster with ordinary diagnostic reads.
+	prefer_compressed_reads = False
+	# OpenPort/J2534 K-Line is qualified through the 125 kbaud preset. Avoid the
+	# custom 750 kbaud selector, which this transport cannot sustain reliably.
+	max_discovery_baudrate = 125_000
+	# J2534 delivers complete messages through the driver; allow its USB/driver
+	# scheduling time during the short discovery samples.
+	discovery_response_timeout = 0.5
+	# Keep the ECU's negotiated inter-request gap on J2534. Its message-level
+	# buffering is less tolerant of the very small serial-adapter P3 values.
+	p3_min_floor_ms = 20.0
 
 	def __init__ (
 		self,
@@ -234,7 +245,10 @@ class J2534KLineChannel(KLineChannel):
 			(Config.P3_MIN, self.timing.p3_min),
 			(Config.P4_MIN, self.timing.p4_min),
 		):
-			library.set_config(channel_id, parameter, round(value * TIMING_STEPS_PER_MS))
+			# Do not turn a requested inter-byte gap into unpaced transmission.
+			steps = value * TIMING_STEPS_PER_MS
+			library.set_config(channel_id, parameter,
+				math.ceil(steps) if parameter == Config.P4_MIN else round(steps))
 
 	def _reconnect (self) -> None:
 		library, channel_id = self._library, self._channel_id

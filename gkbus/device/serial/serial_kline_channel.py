@@ -36,6 +36,8 @@ class SerialKLineChannel(KLineChannel):
 	bytes; its default of zero sends them back to back. Responses are read by their length,
 	so P1_MAX isn't used.
 	'''
+	# Optional adapter-specific ceiling used by host-side baud discovery.
+	max_discovery_baudrate = None
 
 	def __init__ (
 		self,
@@ -47,7 +49,7 @@ class SerialKLineChannel(KLineChannel):
 		'''
 		:param port: serial port, for example /dev/ttyUSB0 or COM3
 		:param pin: OBD pin the adapter's K-Line is wired to, just recorded
-		:param timing: only P3_MIN is used, see the class description
+		:param timing: P3_MIN and optional P4_MIN pacing, see the class description
 		'''
 		super().__init__(baudrate, timing)
 		self.port = port
@@ -60,21 +62,45 @@ class SerialKLineChannel(KLineChannel):
 		self._last_rx = 0.0
 
 	def open (self) -> None:
+		self._open(reset_adapter=True)
+
+	def open_bootstrap (self) -> None:
+		'''Keep DTR/RTS inactive: a pulse can spoil the boot ROM's baud detection.'''
+		self._open(reset_adapter=False)
+
+	def _open (self, reset_adapter: bool) -> None:
 		if self._serial is not None:
 			return
 		try:
-			self._serial = serial.serial_for_url(self.port, self.baudrate, timeout=READ_SLICE)
+			self._serial = self._open_serial(reset_adapter=reset_adapter)
 		except serial.SerialException as e:
 			raise OpeningChannelException(e) from e
 
 		try:
-			self._reset_adapter()
-			self._set_kline_mode()
+			if reset_adapter:
+				self._reset_adapter()
+				self._set_kline_mode()
+			else:
+				self._set_bootstrap_mode()
+			# Control-line changes can leave an echo or a late response queued.
+			# Allow the adapter to settle before discarding the remaining input.
+			self._serial.reset_input_buffer()
+			self._serial.reset_output_buffer()
+			time.sleep(0.1)
+			self._serial.reset_input_buffer()
 			self.set_timing(self.timing)
 		except (serial.SerialException, OSError) as e:
 			self.close()
 			raise OpeningChannelException(e) from e
 		self._low_latency = self._set_low_latency(True)
+
+	def _open_serial (self, reset_adapter: bool = True) -> serial.SerialBase:
+		port = serial.serial_for_url(self.port, self.baudrate, timeout=READ_SLICE, do_not_open=True)
+		if not reset_adapter:
+			port.dtr = False
+			port.rts = False
+		port.open()
+		return port
 
 	def is_open (self) -> bool:
 		return self._serial is not None
@@ -137,11 +163,34 @@ class SerialKLineChannel(KLineChannel):
 
 		return bytes_written
 
+	def check_baudrate_echo (self, baudrate: int, data: bytes) -> bool:
+		'''Check a safe caller-supplied probe at a trial rate, then restore the channel.
+
+		Use only on an idle diagnostic bus, before changing the ECU's baudrate.
+		This checks the cable's local echo, not an ECU response.
+		'''
+		if not data:
+			raise ValueError('A baudrate echo check requires probe data')
+		previous = self.baudrate
+		self._wait_p3()
+		try:
+			self.set_baudrate(baudrate)
+			self.reset_buffers()
+			written = self._port().write(data)
+			return written == len(data) and self._read(written, self._echo_timeout(written)) == data
+		finally:
+			self.set_baudrate(previous)
+			# Let any partial character at the ECU's unchanged rate expire before
+			# a real diagnostic request; discard the probe's remaining echo too.
+			time.sleep(max(0.060, self.timing.p3_min / 1000))
+			self.reset_buffers()
+
 	def _write_paced (self, data: bytes) -> int:
 		'''Finish only complete frames; abandon an expired prefix before its checksum is sent.'''
 		port = self._port()
 		for attempt in range(4):
 			self._wait_p3()
+			last = time.perf_counter()
 			for index, byte in enumerate(data):
 				if index:
 					deadline = time.perf_counter() + self.timing.p4_min / 1000
@@ -290,6 +339,10 @@ class SerialKLineChannel(KLineChannel):
 		port.dtr = False
 		time.sleep(0.1)
 
+	def _set_bootstrap_mode (self) -> None:
+		'''Plain serial adapters need only their inactive K-Line control states.'''
+		self._set_kline_mode()
+
 	def _set_kline_mode (self) -> None:
 		'''
 		Set the adapter to KLine (KKL) mode by flipping DTR and RTS to 0.
@@ -299,6 +352,19 @@ class SerialKLineChannel(KLineChannel):
 		port = self._port()
 		port.dtr = False
 		port.rts = False
+		if os.name == 'nt' and isinstance(port, serial.Serial):
+			# EscapeCommFunction changes the pins, but leaves the DCB's enabled
+			# control modes behind. Windows reuses those modes on the next open.
+			import ctypes
+			from serial import win32
+			state = win32.DCB()
+			if not win32.GetCommState(port._port_handle, ctypes.byref(state)):
+				raise serial.SerialException('Could not read serial control-line settings')
+			if state.fDtrControl != win32.DTR_CONTROL_DISABLE or state.fRtsControl != win32.RTS_CONTROL_DISABLE:
+				state.fDtrControl = win32.DTR_CONTROL_DISABLE
+				state.fRtsControl = win32.RTS_CONTROL_DISABLE
+				if not win32.SetCommState(port._port_handle, ctypes.byref(state)):
+					raise serial.SerialException('Could not retain inactive serial control lines')
 		time.sleep(0.1)
 
 	def _set_low_latency (self, enabled: bool) -> bool:
@@ -334,22 +400,39 @@ class SerialKLineChannel(KLineChannel):
 		ordinary reads retain their full deadline and existing packet-sized reads.
 		'''
 		port = self._port()
+		if size <= 0:
+			return b''
 		deadline = time.perf_counter() + timeout
 		data = bytearray()
+		# pyserial reapplies the entire Windows DCB when timeout changes. Some
+		# FTDI drivers can block in SetCommState during fast init. Keep the native
+		# port's standing timeout and poll queued bytes for shorter/idle waits.
+		native_windows = os.name == 'nt' and isinstance(port, serial.Serial)
 		while True:
 			remaining = max(deadline - time.perf_counter(), 0)
-			wait = min(remaining, READ_SLICE)
-			if idle_timeout is not None and data:
-				wait = min(wait, idle_timeout)
-			if port.timeout != wait:
-				port.timeout = wait
-			chunk = port.read(1 if idle_timeout is not None else size - len(data))
+			if native_windows and idle_timeout is not None and data:
+				remaining = min(remaining, max(self._last_rx + idle_timeout - time.perf_counter(), 0))
+			if native_windows and (idle_timeout is not None or remaining < port.timeout):
+				waiting = min(port.in_waiting, size - len(data))
+				if not waiting:
+					if remaining <= 0:
+						return bytes(data)
+					time.sleep(min(0.001, remaining))
+					continue
+				chunk = port.read(waiting)
+			else:
+				wait = min(remaining, READ_SLICE)
+				if idle_timeout is not None and data:
+					wait = min(wait, idle_timeout)
+				if not native_windows and port.timeout != wait:
+					port.timeout = wait
+				chunk = port.read(1 if idle_timeout is not None else size - len(data))
 			if chunk:
 				data += chunk
 				self._last_rx = time.perf_counter()
 			if idle_timeout is not None and data and not chunk:
 				return bytes(data)
-			if len(data) >= size or (remaining <= READ_SLICE and (idle_timeout is None or not chunk)):
+			if len(data) >= size or (not native_windows and remaining <= READ_SLICE and (idle_timeout is None or not chunk)):
 				return bytes(data)
 
 	def _echo_timeout (self, size: int) -> float:

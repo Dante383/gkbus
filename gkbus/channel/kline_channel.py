@@ -44,13 +44,32 @@ class KLineTiming:
 
 class KLineChannel(ChannelABC):
 	'''
-	K-Line - a half duplex byte stream
+	K-Line - a half duplex byte stream, or a native KWP link on an interpreter.
+	Interpreters without raw UART access reject raw read/write/bootstrap operations
 	'''
+
+	max_kwp_payload = 255
+	supports_ram_loader = True
+
+	def kwp2000 (self, tx_id: int, rx_id: int):
+		'''Return a native KWP link, or None for raw byte-stream framing.
+
+		A native link sends PDUs and returns full received frames. The transport
+		retains length, address and checksum validation. No connection is opened.
+		'''
+		return None
 
 	def __init__ (self, baudrate: int = 10400, timing: KLineTiming | None = None) -> None:
 		self.baudrate = baudrate
 		self.timing = timing if timing is not None else KLineTiming()
 		self.default_timing = self.timing
+
+	def open_bootstrap (self) -> None:
+		'''
+		Open for a raw bootstrap receiver, avoiding optional adapter reset pulses.
+		Backends without separate control-line initialization use their normal open
+		'''
+		self.open()
 
 	@abstractmethod
 	def read (self, size: int, timeout: float) -> bytes:

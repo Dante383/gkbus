@@ -57,13 +57,17 @@ class CcpProtocol (ProtocolABC):
 			raise NotImplementedError('Byte order switching isn\'t implemented yet. You can resort to manually setting data attribute on commands')
 
 	def execute (self, command: CcpCommand) -> CcpResponse:
+		'''Execute once and validate the response framing and command counter.'''
 		frame = CcpRequestFrame(command.get_code(), self.command_counter, command.get_data())
-
+		# A timed-out command may still have executed; never reuse its counter.
+		self.command_counter = (self.command_counter + 1) & 0xFF
 		response_pdu = bytes(self.transport.send_read_pdu(data=frame.to_pdu()))
-		self.command_counter += 1
-
-		if self.command_counter > 0xFF:
-			self.command_counter = 0x00
+		# Some resident loaders omit unused trailing bytes from their CAN reply.
+		# Require the complete CRM header, without inventing missing payload data.
+		if not 3 <= len(response_pdu) <= 8 or response_pdu[0] != 0xFF:
+			raise CcpException('Invalid CCP command response')
+		if response_pdu[2] != frame.counter:
+			raise CcpException('CCP response counter does not match the request')
 
 		# ------------------------------------------------------
 		# FIX: tolerate non-standard return codes (e.g. 0xFF ECU)
