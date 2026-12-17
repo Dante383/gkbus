@@ -45,9 +45,9 @@ def _driver_library() -> str:
 				try:
 					ctypes.WinDLL(str(path))
 				except OSError as exc:
-					if exc.winerror != 193:
-						raise
-					# A 32-bit API cannot be loaded by 64-bit Python, or vice versa.
+					# Frozen applications can wrap architecture/dependency errors
+					# without retaining the original Windows error code.
+					logger.debug('Could not load USB API %s: %s', path, exc)
 					continue
 				return str(path)
 	raise serial.SerialException('No compatible Ross-Tech USB API is installed. Install a USB API that matches Python\'s architecture.')
