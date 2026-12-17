@@ -77,17 +77,18 @@ by the RAM loader. All values are payload throughput in B/s.
 
 | Adapter | K-Line (B/s) | CAN bus (B/s) | MTOS (B/s) |
 |---|---:|---:|---|
-| FTDI K-Line cable | 9,200 | — | 45,100 (K-Line) |
+| FTDI K-Line cable | 9,200 | — | 45,200 (K-Line) |
+| EOBD2 Programmer | 8,800 | — |  44,800 (K-Line) |
 | Ross-Tech HEX-USB | 8,100 | — | — |
 | VAG K+CAN Commander | 7,300 | 3,500 | — |
 | OBDLink SX | 6,500 | 5,400 | 7,800 (K-Line); 15,100 (CAN) |
 | OpenPort 2.0 | 4,800 | 12,500 | 7,900 (K-Line); 13,600 (CAN) |
 | PCAN | — | 12,500 | 20,500 (CAN) |
 | Vector | — | 12,700 | 16,000 (CAN) |
-| GS-USB | — | 12,600 | - |
+| GS-USB | — | 12,600 | 17,800 (CAN) |
 | SLCAN | — | 8,400 | 12,600 (CAN) |
-| ELM327 (CH340 / FORScan) | 900 | 9,300 | — |
-| ELM327 (PL2303) | 600 | — | — |
+| FORScan (WCH CH340) | 900 | 9,300 | — |
+| ELM327 (Prolific PL2303) | 600 | — | — |
 | ELM327 (Bluetooth) | 700 | 1,000 | — |
 
 Use these results as a guide, not as guaranteed adapter limits. Measurements
