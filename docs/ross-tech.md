@@ -6,8 +6,11 @@ K-Line, HEX-V2 and HEX-NET are not supported by this backend.
 ## Windows setup
 
 1. Install the Ross-Tech USB driver or VCDS package.
-2. Use the API that matches Python: `RTUS64.dll` for 64-bit Python or
-   `RT-USB.dll` for 32-bit Python.
+2. Use a USB API DLL that matches Python's architecture. GKBus checks the Windows
+   system directory before the VCDS directories. In each directory, it checks
+   `RT-USB.dll`, `RTUS64.dll`, then the older FTDI API (`ftd2xx.dll` or
+   `ftdx22.dll`). It skips DLLs with the wrong architecture. The `.sys` file is
+   the Windows kernel driver; GKBus does not load it directly.
 3. Connect USB, vehicle power on OBD pin 16, ground on pins 4/5 and K-Line on pin 7.
 4. Close VCDS. Select **Ross-Tech HEX-USB** in GKFlasher.
 

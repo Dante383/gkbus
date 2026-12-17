@@ -5,10 +5,10 @@ channel supplies the existing K-Line framing, echo handling and fast init.
 Opening the channel selects K-Line pass-through before normal ECU communication.
 '''
 
+import ctypes
 import logging
 import os
 from pathlib import Path
-import struct
 import time
 from typing import Self
 
@@ -29,17 +29,28 @@ logger = logging.getLogger(__name__)
 
 
 def _driver_library() -> str:
-	'''Use Ross-Tech's installed API with its USB driver, rather than generic FTDI.'''
-	name = 'RTUS64.dll' if struct.calcsize('P') == 8 else 'RT-USB.dll'
-	candidates = [Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32' / name]
-	candidates.append(Path(os.environ.get('SystemDrive', 'C:') + '/') / 'Ross-Tech' / 'VCDS' / name)
+	'''Prefer Ross-Tech's installed API, with a compatible FTDI API as fallback.'''
+	directories = [Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32',
+		Path(os.environ.get('SystemDrive', 'C:') + '/') / 'Ross-Tech' / 'VCDS']
 	for variable in ('ProgramFiles(x86)', 'ProgramFiles'):
 		if directory := os.environ.get(variable):
-			candidates.append(Path(directory) / 'Ross-Tech' / 'VCDS' / name)
-	for path in candidates:
-		if path.is_file():
-			return str(path)
-	raise serial.SerialException('Ross-Tech {} is not installed. Install the matching Ross-Tech USB driver/VCDS package.'.format(name))
+			directories.append(Path(directory) / 'Ross-Tech' / 'VCDS')
+	# The 2.10 package uses RT-USB.dll; the kernel driver's name is separate.
+	# Older installations can expose the standard FTDI D2XX API instead.
+	# Prefer the installed system API over copies from another VCDS package.
+	for directory in directories:
+		for name in ('RT-USB.dll', 'RTUS64.dll', 'ftd2xx.dll', 'ftdx22.dll'):
+			path = directory / name
+			if path.is_file():
+				try:
+					ctypes.WinDLL(str(path))
+				except OSError as exc:
+					if exc.winerror != 193:
+						raise
+					# A 32-bit API cannot be loaded by 64-bit Python, or vice versa.
+					continue
+				return str(path)
+	raise serial.SerialException('No compatible Ross-Tech USB API is installed. Install a USB API that matches Python\'s architecture.')
 
 
 class RossTechKLineChannel(SerialKLineChannel):
